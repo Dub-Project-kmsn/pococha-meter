@@ -76,24 +76,32 @@ def find_articles_on_index(html):
 
 
 def extract_chart_image_urls(html):
-    """記事HTMLから早見表PNGのURLリストを抽出（出現順）"""
-    urls = []
-    # alt属性に「早見表」を含む img を抽出
+    """記事HTMLから早見表PNGを抽出（出現順）。戻り値: [(url, group_idx or None, fmt)]
+    fmt: 'v1' = 旧形式（alt に「早見表」、6枚=日付前半/後半）
+         'v2' = 新形式（alt が「22時締め_D1-C3」など、ランク帯ごとに1枚で月全体）
+    """
+    out = []
+    seen = set()
     for m in re.finditer(r'<img[^>]+>', html):
         tag = m.group(0)
-        if '早見表' not in tag:
-            continue
         src_m = re.search(r'src="([^"]+\.png)"', tag)
-        if src_m:
-            urls.append(src_m.group(1))
-    # 重複除去（順序維持）
-    seen = set()
-    uniq = []
-    for u in urls:
-        if u not in seen:
-            seen.add(u)
-            uniq.append(u)
-    return uniq
+        if not src_m:
+            continue
+        url = src_m.group(1)
+        if url in seen:
+            continue
+        alt_m = re.search(r'alt="([^"]*)"', tag)
+        alt = alt_m.group(1) if alt_m else ''
+        v2 = re.search(r'\d{1,2}時締め_([A-Z])\d', alt)
+        if v2:
+            first = v2.group(1)
+            gi = {'D': 0, 'C': 0, 'B': 1, 'A': 1, 'S': 2}.get(first)
+            out.append((url, gi, 'v2'))
+            seen.add(url)
+        elif '早見表' in tag:
+            out.append((url, None, 'v1'))
+            seen.add(url)
+    return out
 
 
 def ocr_image(image_bytes):
@@ -206,6 +214,60 @@ def parse_chart_text(text, rank_group):
     return daily
 
 
+def parse_chart_text_v2(text, rank_group):
+    """新形式（1枚に月全体、各日 ±0/+1/+2 の3行、日付ラベルは +1 行）用。
+    日付ラベルはOCRで崩れやすいので使わず、値を持つ行を上から順に3行ずつ
+    1日, 2日, 3日… と割り当てる。単調性 ±0<=+1<=+2 が崩れた時点で打ち切る
+    （行の読み落としでズレたまま誤登録しないため）。"""
+    t = text.replace('，', ',').replace('．', ',')
+    t = re.sub(r'(\d)\.(\d{3})\b', r'\1,\2', t)
+    t = re.sub(r'[ \t]+', ' ', t)
+    num_pat = re.compile(r'\d{1,3}(?:,\d{3})+|\d{3,}')
+    n = len(rank_group)
+    rows = []
+    for ln in t.splitlines():
+        nums = []
+        for s_ in num_pat.findall(ln):
+            v = int(s_.replace(',', ''))
+            if 100 <= v <= 50_000_000:
+                nums.append(v)
+        if len(nums) >= n:
+            rows.append(nums[-n:])
+    daily = {}
+    for k in range(len(rows) // 3):
+        z, p1, p2 = rows[3 * k], rows[3 * k + 1], rows[3 * k + 2]
+        rdata = {}
+        bad = 0
+        for ri, r in enumerate(rank_group):
+            tri = [z[ri], p1[ri], p2[ri]]
+            if tri[0] <= tri[1] * 1.05 and tri[1] <= tri[2] * 1.05:
+                rdata[r] = tri
+            else:
+                bad += 1
+        if bad > 1:
+            break  # ズレの可能性 → 以降は採用しない
+        daily[str(k + 1)] = rdata
+    return daily
+
+
+def alignment_ok(daily_partial, bucket):
+    """OCR結果のうち既存の日（HTMLから取得済み）と突き合わせ、日付のズレを検出。
+    比較できる日のうち、値の一致率が低い日があれば False。"""
+    checked = 0
+    for day, ranks in daily_partial.items():
+        ex = bucket.get(day)
+        if not ex:
+            continue
+        common = [r for r in ranks if r in ex]
+        if not common:
+            continue
+        hit = sum(1 for r in common if ranks[r] == ex[r])
+        checked += 1
+        if hit / len(common) < 0.5:
+            return False
+    return True
+
+
 def load_existing(path):
     if path.exists():
         with path.open(encoding='utf-8') as f:
@@ -250,9 +312,11 @@ def process_article(year, month, t, url, data):
     month_key = f"{year}-{month:02d}"
     total_days = 0
 
-    for idx, img_url in enumerate(img_urls):
-        # ランク帯の判定: 6枚なら 0,1->D-C / 2,3->B-A / 4,5->S
-        if len(img_urls) >= 6:
+    for idx, (img_url, gi, fmt) in enumerate(img_urls):
+        if gi is not None:
+            group_idx = gi
+        elif len(img_urls) >= 6:
+            # 旧形式: 6枚なら 0,1->D-C / 2,3->B-A / 4,5->S
             group_idx = idx // 2
         elif len(img_urls) >= 3:
             group_idx = idx
@@ -269,13 +333,22 @@ def process_article(year, month, t, url, data):
             print(f"[warn]   image OCR failed {img_url}: {e}", file=sys.stderr)
             continue
 
-        daily_partial = parse_chart_text(text, rank_group)
+        if fmt == 'v2':
+            daily_partial = parse_chart_text_v2(text, rank_group)
+        else:
+            daily_partial = parse_chart_text(text, rank_group)
+
+        bucket = data.get(month_key, {}).get(t, {}).get('_d', {})
+        if daily_partial and not alignment_ok(daily_partial, bucket):
+            print(f"[warn]   img{idx} ({fmt}) 既存データと日付が合わないため不採用", file=sys.stderr)
+            daily_partial = {}
+
         if daily_partial:
             n = merge_daily(data, month_key, t, daily_partial)
-            print(f"[ocr]   img{idx} group={rank_group[0]}-{rank_group[-1]}  parsed {len(daily_partial)} days", file=sys.stderr)
+            print(f"[ocr]   img{idx} ({fmt}) group={rank_group[0]}-{rank_group[-1]}  parsed {len(daily_partial)} days", file=sys.stderr)
             total_days += n
         else:
-            print(f"[warn]   img{idx} parse yielded 0 days", file=sys.stderr)
+            print(f"[warn]   img{idx} ({fmt}) parse yielded 0 days", file=sys.stderr)
             if DEBUG:
                 print(f"[debug] === OCR raw text for img{idx} ===", file=sys.stderr)
                 print(text, file=sys.stderr)

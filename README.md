@@ -14,7 +14,7 @@ GitHub Actionsで毎日自動的にデータを取得・更新します。
 ├── data.json               # ボーダーデータ（毎日自動更新）
 ├── scraper.py              # スクレイパー（標準ライブラリのみ使用）
 ├── .github/workflows/
-│   └── update.yml          # 毎日02:00 JSTに実行するワークフロー
+│   └── update.yml          # JST 11:00・18:00・20:00・翌02:00 に実行するワークフロー
 └── README.md
 ```
 
@@ -55,7 +55,7 @@ https://github.com/settings/tokens から「Generate new token (classic)」で `
 1. リポジトリページの **Actions** タブを開く
 2. 「Update Pococha Border Data」ワークフローを選択
 3. 右上の **Run workflow** で手動実行して動作確認
-4. 以降は毎日 02:00 JST に自動実行される
+4. 以降は毎日 JST 11:00・18:00・20:00・翌02:00 の4回自動実行される
 
 ## 手動でデータを更新したいとき
 

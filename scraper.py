@@ -20,8 +20,8 @@ CATEGORY_URL = "https://one-carat.com/campus/archives/category/streamer-tips/poc
 RANKS = ['D1','D2','D3','C1','C2','C3','B1','B2','B3','A1','A2','A3','S1','S2','S3','S4','S5','S6']
 JST = timezone(timedelta(hours=9))
 
-# 索引ページを何ページ分まで巡回するか（新しい順）。1ページ = 約3ヶ月分。
-INDEX_PAGES_TO_SCAN = 3
+# 索引ページを何ページ分まで巡回するか（新しい順）。1ページ = 約2〜3ヶ月分。
+INDEX_PAGES_TO_SCAN = 9  # 2024年8月以降を取りこぼさない範囲（不足月だけ記事を取得）
 
 
 def fetch(url, retries=2):
